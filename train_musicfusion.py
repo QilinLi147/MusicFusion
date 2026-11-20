@@ -18,7 +18,7 @@ from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_sco
 from torch import nn
 from torch.utils.data import DataLoader, Subset
 
-from lib.data import MusicEmotionDataset, get_dataset_stats, stratified_split
+from lib.data import MusicEmotionDataset, get_dataset_stats
 from lib.models import MusicFusionModel
 from lib.redesign_modules import (
     ProtoAlign,
@@ -27,6 +27,10 @@ from lib.redesign_modules import (
     freeze_bn_running_stats,
 )
 from lib.train_utils import set_seed
+import runtime_r1 as rt
+from mechanisms_r1 import ControlledTriDistill
+import os
+import fcntl
 
 
 def _json_write(path: Path, payload: Mapping[str, Any]) -> None:
@@ -162,7 +166,7 @@ def initialize_relia_state(
         mel = batch["mel"].to(device, non_blocking=True)
         coch = batch["coch"].to(device, non_blocking=True)
         indices = batch["index"].to(device, non_blocking=True)
-        coch_probs = F.softmax(model(mel, coch)["coch_logits"].float(), dim=1)
+        coch_probs = F.softmax(model(mel, coch)[getattr(relia,"source","coch")+"_logits"].float(), dim=1)
         relia.initialize(indices, coch_probs)
     if was_training:
         model.train()
@@ -214,7 +218,7 @@ def _finalize_diagnostics(
     epoch_sum: Dict[str, float] = {}
     for key, value in sums.items():
         total = float(value.detach().cpu())
-        if key in epoch_sum_keys:
+        if key in epoch_sum_keys or key.startswith(("rp_seen_","rp_selected_class","rp_selected_correct_","rp_candidate_")):
             epoch_sum[key] = total
         else:
             batch_mean[key] = total / max(1, observations[key])
@@ -262,6 +266,7 @@ def _checkpoint_payload(
 
 
 def train(args: argparse.Namespace) -> Dict[str, Any]:
+    rt.install_signals()
     run_dir = Path(args.run_dir).expanduser().resolve()
     summary_path = run_dir / "summary.json"
     if summary_path.is_file() and not args.resume:
@@ -292,30 +297,14 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         data_root=args.data_root,
         cache_in_memory=True,
     )
-    train_indices, val_indices = stratified_split(
-        dataset.labels,
-        train_ratio=1.0 - args.val_ratio,
-        seed=args.split_seed,
-    )
-    train_array = np.asarray(train_indices, dtype=np.int64)
-    val_array = np.asarray(val_indices, dtype=np.int64)
-    split_hash = hashlib.sha256(
-        train_array.tobytes() + b"|" + val_array.tobytes()
-    ).hexdigest()
-    np.savez_compressed(
-        run_dir / "split_indices.npz", train=train_array, val=val_array
-    )
-    _json_write(
-        run_dir / "split_manifest.json",
-        {
-            "dataset": args.dataset,
-            "label_mode": args.label_mode,
-            "split_seed": args.split_seed,
-            "train_size": len(train_indices),
-            "val_size": len(val_indices),
-            "split_hash": split_hash,
-        },
-    )
+    parts, manifest_rows, data_audit, noise_rows = rt.load_split(args, dataset)
+    train_indices, val_indices, test_indices = parts['train'], parts['validation'], parts['test']
+    train_array, val_array, test_array = [np.asarray(x,dtype=np.int64) for x in (train_indices,val_indices,test_indices)]
+    split_hash = data_audit['manifest_sha256']
+    np.savez_compressed(run_dir/'split_indices.npz',train=train_array,val=val_array,test=test_array)
+    _json_write(run_dir/'split_manifest.json', {'split_hash':split_hash,'song_intersections':[0,0,0],
+        'train_size':len(train_indices),'val_size':len(val_indices),'test_size':len(test_indices),
+        'noise_rows':noise_rows,'noise_unit':'dynamic annotation segment','boundary_radius':args.boundary_radius})
 
     train_subset = Subset(dataset, train_indices)
     val_subset = Subset(dataset, val_indices)
@@ -330,6 +319,7 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         val_subset, args.eval_batch_size, args.workers, False
     )
 
+    test_loader = _make_loader(Subset(dataset,test_indices),args.eval_batch_size,args.workers,False)
     mel_dim = dataset.mel_nodes * dataset.feat_dim
     coch_dim = dataset.coch_nodes * dataset.feat_dim
     model = MusicFusionModel(
@@ -368,12 +358,16 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         target_mode=args.relia_target_mode,
         soft_ema_weight=args.relia_soft_ema_weight,
     ).to(device)
-    tri = TriDistill(
+    tri = ControlledTriDistill(
         temperature=args.distill_temperature,
         warmup_epochs=args.warmup_epochs,
         enabled=use_t,
     ).to(device)
 
+    proto.variant=args.proto_variant
+    relia.variant=args.relia_variant
+    tri.variant=args.tri_variant
+    relia.source=args.relia_source
     if args.optimizer == "adam":
         optimizer = torch.optim.Adam(
             model.parameters(), lr=args.lr, weight_decay=args.weight_decay
@@ -400,6 +394,8 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
             "train_size": len(train_indices),
             "val_size": len(val_indices),
             "amp_enabled": amp_enabled,
+            "data_hashes": {k:v["sha256"] for k,v in data_audit["files"].items()},
+            "split_hash": split_hash,
         }
     )
     protocol_config = {
@@ -407,23 +403,19 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         for key, value in config.items()
         if key
         not in {
-            "seed",
             "run_dir",
             "resume",
             "device",
-            "gpu_memory_limit_gb",
+            "gpu_memory_limit_gb", "data_root", "manifest", "workers", "stop_after_epoch", "pilot", "prune_completed",
         }
     }
     config_hash = _hash_json(protocol_config)
     repo_dir = Path(__file__).resolve().parent
-    code_hash = _code_hash(
-        [
-            Path(__file__).resolve(),
-            repo_dir / "lib" / "models.py",
-            repo_dir / "lib" / "data.py",
-            repo_dir / "lib" / "redesign_modules.py",
-        ]
-    )
+    code_hash = _code_hash([*repo_dir.glob('*.py'), * (repo_dir/'lib').glob('*.py')])
+    if args.resume and (run_dir/'config.json').exists():
+        prior=json.loads((run_dir/'config.json').read_text())
+        if prior['config_hash']!=config_hash or prior['code_hash']!=code_hash or prior['split_hash']!=split_hash:
+            raise RuntimeError('resume requires identical scientific configuration, code and data; only paths/device/workers may change')
     _json_write(
         run_dir / "config.json",
         {
@@ -440,8 +432,12 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
     best_epoch = -1
     best_metrics: Dict[str, float] = {}
     last_path = run_dir / "last.pt"
+    if args.resume and not last_path.is_file() and (run_dir / "history.jsonl").exists():
+        raise RuntimeError("Cannot resume an incomplete run without last.pt. Use a new run directory.")
     if args.resume and last_path.is_file():
-        checkpoint = torch.load(last_path, map_location=device)
+        checkpoint = torch.load(last_path, map_location="cpu", weights_only=False)
+        if checkpoint.get("code_hash") != code_hash or checkpoint.get("config_hash") != config_hash:
+            raise RuntimeError("checkpoint identity mismatch")
         if checkpoint["split_hash"] != split_hash:
             raise RuntimeError("resume checkpoint split hash does not match")
         model.load_state_dict(checkpoint["model"])
@@ -458,10 +454,14 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         best_metrics = dict(checkpoint["best_metrics"])
 
     history_path = run_dir / "history.jsonl"
+    if start_epoch>0 and history_path.exists():
+        records=[json.loads(line) for line in history_path.read_text().splitlines() if line.strip()]
+        records=[r for r in records if r['epoch']<=start_epoch]
+        history_path.write_text(''.join(json.dumps(r,sort_keys=True)+'\n' for r in records))
     if start_epoch == 0 and history_path.exists():
         history_path.unlink()
     total_started = time.perf_counter()
-    total_successful_steps = 0
+    total_successful_steps = int(checkpoint.get("global_step",0)) if args.resume and last_path.is_file() else 0
 
     for epoch in range(start_epoch, args.epochs):
         epoch_started = time.perf_counter()
@@ -537,7 +537,7 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
             rp_stats: Dict[str, torch.Tensor] = {}
             current_coch_probs: Optional[torch.Tensor] = None
             if use_r and epoch >= args.warmup_epochs:
-                current_coch_probs = F.softmax(coch_logits.detach(), dim=1)
+                current_coch_probs = F.softmax(outputs[args.relia_source+"_logits"].float().detach(), dim=1)
                 first_fusion_probs = F.softmax(fusion_logits.detach(), dim=1)
                 with freeze_bn_running_stats(model):
                     with torch.autocast(
@@ -555,6 +555,25 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
                         epoch=epoch,
                         first_fusion_probs=first_fusion_probs,
                     )
+
+            if use_r and epoch>=args.warmup_epochs:
+                clean=dataset.clean_labels[batch['index']].to(device)
+                selected=relia.last_batch_selected
+                candidate=relia.last_batch_candidate
+                pseudo=relia.last_batch_pseudo
+                for cls in (0,1):
+                    mask=clean==cls
+                    rp_stats['rp_seen_class'+str(cls)]=mask.float().sum()
+                    rp_stats['rp_selected_class'+str(cls)]=(selected&mask).float().sum()
+                    rp_stats['rp_selected_correct_class'+str(cls)]=(selected&mask&(pseudo==clean)).float().sum()
+                rp_stats['rp_candidate_count']=candidate.float().sum()
+                rp_stats['rp_candidate_correct']=(candidate&(pseudo==clean)).float().sum()
+
+            if use_t and epoch>=args.warmup_epochs and batch_index==0:
+                for name,loss in [('supervised',supervised),('distill_weighted',args.lambda_t*td_loss)]:
+                    grads=torch.autograd.grad(loss,model.parameters(),retain_graph=True,allow_unused=True)
+                    squared=sum(g.detach().float().square().sum() for g in grads if g is not None)
+                    td_stats['gradient_norm_'+name]=squared.sqrt().detach()
 
             total_loss = (
                 supervised
@@ -634,7 +653,7 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         if mask_stats:
             diagnostics["reliapseudo_mask"] = dict(mask_stats)
         should_evaluate = (
-            args.checkpoint_rule == "best_acc"
+            args.checkpoint_rule in {"best_acc", "best_macro_f1"}
             or epoch == args.epochs - 1
             or (
                 args.eval_every > 0
@@ -676,8 +695,8 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
 
         should_save_best = validation is not None and (
             (
-                args.checkpoint_rule == "best_acc"
-                and (best_epoch < 0 or validation["acc"] > best_metrics["acc"])
+                args.checkpoint_rule == "best_macro_f1"
+                and (best_epoch < 0 or validation["f1_macro"] > best_metrics["f1_macro"])
             )
             or (
                 args.checkpoint_rule == "final"
@@ -687,7 +706,7 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         if should_save_best:
             best_epoch = epoch + 1
             best_metrics = dict(validation)
-            torch.save(
+            rt.atomic_save(
                 {
                     "epoch": epoch,
                     "model": model.state_dict(),
@@ -703,24 +722,16 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
                 run_dir / "best.pt",
             )
 
-        torch.save(
-            _checkpoint_payload(
-                epoch,
-                model,
-                proto,
-                relia,
-                tri,
-                optimizer,
-                scheduler,
-                scaler,
-                train_generator,
-                best_epoch,
-                best_metrics,
-                config,
-                split_hash,
-            ),
-            last_path,
-        )
+        payload = _checkpoint_payload(epoch,model,proto,relia,tri,optimizer,scheduler,scaler,
+                                      train_generator,best_epoch,best_metrics,config,split_hash)
+        payload.update(code_hash=code_hash,config_hash=config_hash,global_step=total_successful_steps)
+        write_started=time.perf_counter()
+        rt.atomic_save(payload,last_path)
+        _jsonl_append(run_dir/'checkpoint_io.jsonl',{'epoch':epoch+1,'seconds':time.perf_counter()-write_started,'bytes':last_path.stat().st_size})
+        if rt.STOP_REQUESTED or (args.stop_after_epoch and epoch+1>=args.stop_after_epoch and epoch+1<args.epochs):
+            _json_write(run_dir/'paused.json',{'epoch':epoch+1,'reason':'signal' if rt.STOP_REQUESTED else 'controlled_resume_test','global_step':total_successful_steps})
+            return {'status':'paused','epoch':epoch+1}
+
 
     total_seconds = time.perf_counter() - total_started
     summary = {
@@ -754,7 +765,21 @@ def train(args: argparse.Namespace) -> Dict[str, Any]:
         ),
         "dataset_stats": get_dataset_stats(dataset),
     }
+    best=torch.load(run_dir/'best.pt',map_location='cpu',weights_only=False)
+    model.load_state_dict(best['model'])
+    provenance={'config_hash':config_hash,'split_hash':split_hash,'code_hash':code_hash,'seed':args.seed,'checkpoint_sha256':rt.file_hash(run_dir/'best.pt'),'best_epoch':best_epoch}
+    summary['validation_selected'] = rt.predict_export(model,val_loader,device,manifest_rows,run_dir,'validation',provenance)
+    if not args.pilot:
+        summary['test'] = rt.predict_export(model,test_loader,device,manifest_rows,run_dir,'test',provenance)
+    summary['pilot']=args.pilot
+    summary['hardware']={'gpu':torch.cuda.get_device_name() if device.type=='cuda' else 'cpu','torch':torch.__version__,'cuda':torch.version.cuda}
+    summary['best_checkpoint_bytes']=(run_dir/'best.pt').stat().st_size
+    summary['best_checkpoint_sha256']=provenance['checkpoint_sha256']
+    summary['completed_epochs']=args.epochs
+    summary['job_id']=os.environ.get('SLURM_JOB_ID')
     _json_write(summary_path, summary)
+    if (run_dir/'paused.json').exists():(run_dir/'paused.json').unlink()
+    if args.prune_completed and not args.pilot:last_path.unlink()
     return summary
 
 
@@ -795,20 +820,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.set_defaults(
         modules="111",
         epochs=40,
-        batch_size=512,
+        batch_size=1024,
         eval_batch_size=1024,
-        lr=1e-3,
+        lr=0.002,
         weight_decay=1e-4,
         optimizer="adamw",
-        split_seed=42,
-        val_ratio=0.3,
-        precision="amp",
+        split_seed=1137,
+        val_ratio=0.2,
+        precision="fp32",
         gpu_memory_limit_gb=0.0,
         mel_hidden_dim=512,
         coch_hidden_dim=512,
         fusion_hidden_dim=256,
-        lambda_p=0.05,
-        lambda_r=0.05,
+        lambda_p=0.01,
+        lambda_r=0.50,
         lambda_t=0.05,
         proto_momentum=0.9,
         proto_temperature=0.5,
@@ -817,23 +842,75 @@ def build_parser() -> argparse.ArgumentParser:
         relia_min_coverage=0.1,
         relia_max_coverage=0.6,
         coverage_schedule="linear",
-        relia_target_mode="soft",
+        relia_target_mode="agreement_consistency",
         relia_soft_ema_weight=0.5,
         warmup_epochs=5,
         distill_temperature=2.0,
         distill_ramp_epochs=5,
         max_grad_norm=5.0,
         max_train_batches=0,
-        checkpoint_rule="best_acc",
+        checkpoint_rule="best_macro_f1",
         eval_every=1,
     )
+    defaults = parser._defaults.copy()
+    for name in ['modules','epochs','batch_size','eval_batch_size','lr','weight_decay','optimizer','precision','lambda_p','lambda_r','lambda_t','relia_target_mode','warmup_epochs','max_train_batches','eval_every']:
+        value=defaults[name];parser.add_argument('--'+name.replace('_','-'),type=type(value),default=value)
+    parser.add_argument('--manifest',required=True)
+    parser.add_argument('--stop-after-epoch',type=int,default=0)
+    parser.add_argument('--pilot',action='store_true')
+    parser.add_argument('--prune-completed',action='store_true')
+    parser.add_argument('--noise-rate',type=float,default=0.)
+    parser.add_argument('--boundary-radius',type=float,default=0.)
+    parser.add_argument('--temporal-control',choices=['original','permutation','mean'],default='original')
+    parser.add_argument('--proto-variant',choices=['full','gdd','lsd','cosine'],default='full')
+    parser.add_argument('--relia-variant',choices=['full','confidence','stability','unfiltered'],default='full')
+    parser.add_argument('--tri-variant',choices=['dynamic','fixed_fusion','fixed_mel','fixed_coch','bidirectional','confidence','hard_ce','smooth'],default='dynamic')
+    parser.add_argument('--relia-source',choices=['coch','mel','fusion'],default='coch')
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.dataset == "1000songs":
+        args.dataset = "songs1000"
     if args.workers < 0:
         raise SystemExit("--workers must be non-negative")
+    if args.modules not in ['000','100','010','001','110','101','011','111']:raise ValueError('invalid module switch')
+    if args.relia_target_mode not in ['agreement_consistency','soft']:raise ValueError('invalid R1 mode')
+    if args.precision not in ['amp','fp32']:raise ValueError('invalid precision')
+    if args.noise_rate not in [0.,.1,.2,.3] or args.boundary_radius not in [0.,.02,.05]:raise ValueError('unregistered control')
+    if args.epochs!=40 and not args.pilot:raise ValueError('formal budget is frozen at 40 epochs')
+    if args.max_train_batches and not args.pilot:raise ValueError('partial batches are diagnostic only')
+    folder = Path(args.run_dir).resolve()
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with (folder.parent / (folder.name + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(f"Another process owns this run directory: {folder}") from exc
+        return run_or_resume(args)
+
+
+def run_or_resume(args: argparse.Namespace) -> int:
+    if args.resume and Path(args.run_dir,'summary.json').exists():
+        done=json.loads(Path(args.run_dir,'summary.json').read_text())
+        if done["split_hash"] != rt.file_hash(args.manifest):
+            raise ValueError("Completed run uses a different manifest")
+        if not done["completed"] or rt.file_hash(Path(args.run_dir, "best.pt")) != done["best_checkpoint_sha256"]:
+            raise RuntimeError("Completed run checkpoint could not be verified")
+        repo = Path(__file__).resolve().parent
+        if done["code_hash"] != _code_hash([*repo.glob("*.py"), *(repo / "lib").glob("*.py")]):
+            raise RuntimeError("Completed run was produced by different code")
+        splits = ("validation",) if done["pilot"] else ("validation", "test")
+        for split in splits:
+            metadata = json.loads(Path(args.run_dir, split + "_prediction_metadata.json").read_text())
+            if rt.file_hash(Path(args.run_dir, split + "_predictions.csv")) != metadata["csv_sha256"]:
+                raise RuntimeError(f"Completed {split} prediction file could not be verified")
+        ignored={'resume','run_dir','data_root','manifest','device','workers','stop_after_epoch','prune_completed','gpu_memory_limit_gb'}
+        for key,value in vars(args).items():
+            if key not in ignored and done["config"].get(key) != value:
+                raise ValueError(f"Completed run configuration differs: {key}")
+        print('SKIP completed and checksum-verified',args.run_dir);return 0
     summary = train(args)
     print(json.dumps(summary, ensure_ascii=False, sort_keys=True), flush=True)
     return 0

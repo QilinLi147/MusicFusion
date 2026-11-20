@@ -1,0 +1,131 @@
+{
+  "rows": 92092,
+  "songs": 2002,
+  "files": {
+    "mel": {
+      "relative_path": "memo/mel_spec.npy",
+      "sha256": "6994a39e603f4f8a87aedea1a00aa06e00251ddfa762a9526f4aa8d46b79895f",
+      "expected_archive_sha256": "6994a39e603f4f8a87aedea1a00aa06e00251ddfa762a9526f4aa8d46b79895f",
+      "matches": true,
+      "shape": [
+        92092,
+        128,
+        87
+      ],
+      "dtype": "float32",
+      "size_bytes": 4102146176
+    },
+    "coch": {
+      "relative_path": "memo/cochlegram.npy",
+      "sha256": "7f10076b62d7822197409ca1746451e2e04bcc2e87b54d0b4beb9d3b2c792c0e",
+      "expected_archive_sha256": "7f10076b62d7822197409ca1746451e2e04bcc2e87b54d0b4beb9d3b2c792c0e",
+      "matches": true,
+      "shape": [
+        92092,
+        84,
+        87
+      ],
+      "dtype": "float32",
+      "size_bytes": 2692033472
+    },
+    "label_a": {
+      "relative_path": "memo/labels/label_a.npy",
+      "sha256": "2c7fabda1ada6349496fe5135bd1ee1ba6d711de93fcc71e5743d2a5bb1af379",
+      "expected_archive_sha256": "2c7fabda1ada6349496fe5135bd1ee1ba6d711de93fcc71e5743d2a5bb1af379",
+      "matches": true,
+      "shape": [
+        92092
+      ],
+      "dtype": "float64",
+      "size_bytes": 736864
+    },
+    "label_v": {
+      "relative_path": "memo/labels/label_v.npy",
+      "sha256": "407005ccc4deebbe953f542d5bc6118f6339b482ab1c819da1ec504f19e7d619",
+      "expected_archive_sha256": "407005ccc4deebbe953f542d5bc6118f6339b482ab1c819da1ec504f19e7d619",
+      "matches": true,
+      "shape": [
+        92092
+      ],
+      "dtype": "float64",
+      "size_bytes": 736864
+    }
+  },
+  "manifest_sha256": "b618d712122bccc49eb82de19d8149d0f1b965bdc43da621244dc0fd51182fb6",
+  "source_manifest_sha256": "48bdcd794319b0071f7a6b93c5562549a6cf4a4be5dc97d440070b39baef65a9",
+  "split": {
+    "train": {
+      "rows": 55430,
+      "songs": 1205,
+      "content_groups": 1163,
+      "a": {
+        "class_counts": [
+          31280,
+          24150
+        ],
+        "positive_fraction": 0.43568464730290457
+      },
+      "v": {
+        "class_counts": [
+          18078,
+          37352
+        ],
+        "positive_fraction": 0.6738589211618258
+      }
+    },
+    "validation": {
+      "rows": 18308,
+      "songs": 398,
+      "content_groups": 388,
+      "a": {
+        "class_counts": [
+          10166,
+          8142
+        ],
+        "positive_fraction": 0.44472361809045224
+      },
+      "v": {
+        "class_counts": [
+          5934,
+          12374
+        ],
+        "positive_fraction": 0.6758793969849246
+      }
+    },
+    "test": {
+      "rows": 18354,
+      "songs": 399,
+      "content_groups": 388,
+      "a": {
+        "class_counts": [
+          10350,
+          8004
+        ],
+        "positive_fraction": 0.43609022556390975
+      },
+      "v": {
+        "class_counts": [
+          5888,
+          12466
+        ],
+        "positive_fraction": 0.6791979949874687
+      }
+    }
+  },
+  "song_intersections": [
+    0,
+    0,
+    0
+  ],
+  "label_unit": "dynamic segment; no whole-song constant truth assumed",
+  "previous_manifest_sha256": "4a6a05f22d4e0e7618f0b541c443c96c448f5197d1f77983d5bae67119e4a608",
+  "content_group_count": 1939,
+  "content_group_intersections": [
+    0,
+    0,
+    0
+  ],
+  "split_version": "content_v5",
+  "grouping": "union of exact complete-song mel+coch bytes and, for Memo, exact full audio-file SHA256; no labels used in grouping; does not claim perceptual near-duplicate detection",
+  "content_identity_sha256": "dcab3eeb4946949f25ab0eb5018500f16f08598bad8b116822eac45f47852227"
+}

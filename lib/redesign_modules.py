@@ -238,7 +238,11 @@ class ProtoAlign(nn.Module):
                 for class_index in present_classes
             ]
             lsd = torch.stack(class_means).mean()
-            loss = 0.5 * (gdd + lsd)
+            variant=getattr(self,'variant','full')
+            if variant=='gdd':loss=gdd
+            elif variant=='lsd':loss=lsd
+            elif variant=='cosine':loss=torch.stack([1-(u*unit_prototypes[labels]).sum(1) for u in unit_views],dim=1).mean()
+            else:loss=0.5*(gdd+lsd)
 
         return loss, {
             "pa_loss": loss.detach(),
@@ -724,7 +728,9 @@ class ReliaPseudo(nn.Module):
             )
             stability = (1.0 - js / math.log(2.0)).clamp(0.0, 1.0)
             confidence, pseudo_labels = old_probs.max(dim=1)
-            reliability = (confidence * stability).clamp(0.0, 1.0).detach()
+            variant=getattr(self,'variant','full')
+            score=confidence if variant=='confidence' else stability if variant=='stability' else confidence*stability
+            reliability=score.clamp(0.,1.).detach()
 
             raw_mask = self.epoch_mask.index_select(0, sample_ids)
             active_epoch = epoch_value >= self.warmup_epochs + 1
@@ -770,7 +776,13 @@ class ReliaPseudo(nn.Module):
                 ).sum(dim=1)
             else:
                 per_sample_loss = -(target * log_prediction).sum(dim=1)
-            weights = selected.float() * reliability
+            if variant=='unfiltered':
+                selected=initialized & active_epoch
+                weights=selected.float()
+            else:weights=selected.float()*reliability
+            self.last_batch_selected=selected.detach()
+            self.last_batch_pseudo=pseudo_labels.detach()
+            self.last_batch_candidate=(raw_mask & initialized).detach()
             selected_count = selected.float().sum()
             loss = (weights * per_sample_loss).sum() / selected_count.clamp_min(
                 1.0

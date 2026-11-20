@@ -25,7 +25,7 @@ class MusicEmotionDataset(Dataset):
         self,
         dataset: str,
         label_mode: str = "a",
-        data_root: str = "/data/qilin.li/dataset",
+        data_root: str = "dataset",
         cache_in_memory: bool = True,
     ) -> None:
         super().__init__()
@@ -51,7 +51,7 @@ class MusicEmotionDataset(Dataset):
                 f"mel={mel_np.shape}, coch={coch_np.shape}, labels={labels_np.shape}"
             )
 
-        labels_np = labels_np.astype(np.float32)
+        labels_np = labels_np.astype(np.float64)  # threshold before narrowing precision
         threshold = 0.5 if dataset.lower() == "pmemo" else 0.0
         labels_np = np.where(labels_np > threshold, 1, 0).astype(np.int64)
 
@@ -73,6 +73,11 @@ class MusicEmotionDataset(Dataset):
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         mel = self.mel[idx]
         coch = self.coch[idx]
+        if getattr(self,'temporal_control','original')=='permutation':
+            mel=mel[:,self.time_order];coch=coch[:,self.time_order]
+        elif getattr(self,'temporal_control','original')=='mean':
+            mel=mel.mean(dim=1,keepdim=True).expand_as(mel).contiguous()
+            coch=coch.mean(dim=1,keepdim=True).expand_as(coch).contiguous()
         label = self.labels[idx]
         return {
             "mel": mel,

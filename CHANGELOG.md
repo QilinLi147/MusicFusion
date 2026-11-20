@@ -1,5 +1,9 @@
 ## Changelog
 
+### 2026-11-20 — content-group revision
+
+The primary runner now uses the held-out content-group protocol, validation macro-F1 and manuscript agreement consistency. The release includes row-manifest reconstruction, the eight-switch factorial driver, prediction-based scoring and a Memo Mel-window extractor.
+
 ### [1.1.0] - 2026-08-11
 
 #### Updated public training release
