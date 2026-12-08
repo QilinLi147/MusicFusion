@@ -72,19 +72,22 @@ This path averages channels at the native sample rate, uses FFT 2,048 and hop 51
 
 If you use Memo2496, please cite:
 
-> Q. Li, C. L. P. Chen and T. Zhang, "Memo2496: Expert-Annotated Dataset and
-> Dual-View Adaptive Framework for Music Emotion Recognition," *IEEE
-> Transactions on Affective Computing*, 2026, doi:
-> [10.1109/TAFFC.2026.3715195](https://doi.org/10.1109/TAFFC.2026.3715195).
+> Q. Li, C. L. P. Chen, and T. Zhang, “Memo2496: Expert-Annotated Dataset and
+> Dual-View Adaptive Framework for Music Emotion Recognition,” *IEEE
+> Transactions on Affective Computing*, vol. 17, no. 4, pp. 4684–4697, 2026.
+> [DOI 10.1109/TAFFC.2026.3715195](https://doi.org/10.1109/TAFFC.2026.3715195).
 
 ```bibtex
-@article{li2026memo2496,
-  author   = {Li, Q. and Chen, C. L. P. and Zhang, T.},
-  title    = {Memo2496: Expert-Annotated Dataset and Dual-View Adaptive Framework for Music Emotion Recognition},
-  journal  = {IEEE Transactions on Affective Computing},
-  year     = {2026},
-  doi      = {10.1109/TAFFC.2026.3715195},
-  keywords = {Labeling; Music; Multiple signal classification; Modeling; Emotion recognition; Annotations; Convolutional neural networks; Tracking; Protocols; Conferences; Music emotion recognition; Affective computing; Dual-view learning; Cross-attention fusion; Pseudo-label learning; Contrastive memory; Expert-annotated dataset; Instrumental music dataset}
+@ARTICLE{11614753,
+  author={Li, Qilin and Chen, C. L. Philip and Zhang, Tong},
+  journal={IEEE Transactions on Affective Computing},
+  title={Memo2496: Expert-Annotated Dataset and Dual-View Adaptive Framework for Music Emotion Recognition},
+  year={2026},
+  volume={17},
+  number={4},
+  pages={4684-4697},
+  keywords={Labeling;Music;Multiple signal classification;Modeling;Emotion recognition;Annotations;Convolutional neural networks;Tracking;Protocols;Conferences;Music emotion recognition;affective computing;dual-view learning;cross-attention fusion;pseudo-label learning;contrastive memory;expert-annotated dataset;instrumental music dataset},
+  doi={10.1109/TAFFC.2026.3715195}
 }
 ```
 
